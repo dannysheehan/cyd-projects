@@ -1,0 +1,21 @@
+# Template: install.sh replaces @USER@, @HOME@ and @UID@.
+[Unit]
+Description=ftmon -> CYD USB-serial status display bridge (read-only)
+After=network.target
+
+[Service]
+Type=simple
+User=@USER@
+Group=@USER@
+SupplementaryGroups=dialout
+WorkingDirectory=@HOME@/cyd-ftmon
+Environment=HOME=@HOME@
+Environment=XDG_RUNTIME_DIR=/run/user/@UID@
+Environment=PATH=@HOME@/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=@HOME@/cyd-ftmon/venv/bin/python @HOME@/cyd-ftmon/ftmon_cyd_bridge_linux.py
+Restart=always
+RestartSec=10
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,21 @@
+# secrets
+secrets.h
+secrets.yaml
+*token*.txt
+.env
+# firmware images, flash backups, build output
+*.bin
+*.elf
+*.map
+backup*/
+build*/
+.esphome/
+# logs / runtime
+*.log
+*.log.*
+.bridge.lock
+# python
+venv/
+.venv/
+__pycache__/
+*.pyc

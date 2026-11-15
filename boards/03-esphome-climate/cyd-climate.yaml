@@ -1,0 +1,352 @@
+esphome:
+  name: cyd-climate
+  friendly_name: CYD Climate
+  on_boot:
+    - priority: 600
+      then:
+        - light.turn_on:
+            id: backlight
+            brightness: 100%
+    - priority: -100
+      then:
+        # Baseline invert is ON (ST7789 true black). The HA/touch switch flips it.
+        - lambda: |-
+            id(disp).invert_colors(!id(invert_switch).state);
+
+esp32:
+  board: esp32dev
+  framework:
+    type: arduino
+
+logger:
+  baud_rate: 115200
+  level: DEBUG
+
+api:
+  encryption:
+    key: !secret api_key
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+sensor:
+  - platform: dht
+    pin: 27
+    model: DHT11
+    update_interval: 30s
+    temperature:
+      name: Temperature
+      id: temp
+      accuracy_decimals: 1
+      unit_of_measurement: "°C"
+      on_value:
+        - component.update: disp
+    humidity:
+      name: Humidity
+      id: humidity
+      accuracy_decimals: 0
+      unit_of_measurement: "%"
+      on_value:
+        - component.update: disp
+
+output:
+  - platform: ledc
+    pin: GPIO21
+    id: backlight_pwm
+
+light:
+  - platform: monochromatic
+    output: backlight_pwm
+    name: Display Backlight
+    id: backlight
+    restore_mode: ALWAYS_ON
+
+switch:
+  - platform: template
+    name: Invert Display
+    id: invert_switch
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    entity_category: config
+    on_turn_on:
+      - lambda: id(disp).invert_colors(false);
+    on_turn_off:
+      - lambda: id(disp).invert_colors(true);
+
+globals:
+  - id: show_1h
+    type: bool
+    restore_value: no
+    initial_value: "false"
+  - id: main_chrome_ok
+    type: bool
+    restore_value: no
+    initial_value: "false"
+  - id: hist_chrome_ok
+    type: bool
+    restore_value: no
+    initial_value: "false"
+  - id: last_touch_ms
+    type: uint32_t
+    restore_value: no
+    initial_value: "0"
+  - id: last_tx
+    type: int
+    restore_value: no
+    initial_value: "0"
+  - id: last_ty
+    type: int
+    restore_value: no
+    initial_value: "0"
+  - id: have_dot
+    type: bool
+    restore_value: no
+    initial_value: "false"
+
+time:
+  - platform: sntp
+    id: sntp_time
+
+color:
+  - id: col_bg
+    hex: "000000"
+  - id: col_card
+    hex: "141414"
+  - id: col_text
+    hex: "FFFFFF"
+  - id: col_muted
+    hex: "B0B0B0"
+  - id: col_temp
+    hex: "FFD000"
+  - id: col_hum
+    hex: "00E5FF"
+  - id: col_ok
+    hex: "22FF66"
+  - id: col_bad
+    hex: "FF3355"
+  - id: col_btn
+    hex: "FFDD00"
+  - id: col_btn2
+    hex: "00E5FF"
+  - id: col_ink
+    hex: "000000"
+
+font:
+  - file: "gfonts://Roboto"
+    id: font_huge
+    size: 36
+  - file: "gfonts://Roboto"
+    id: font_label
+    size: 16
+  - file: "gfonts://Roboto"
+    id: font_status
+    size: 13
+  - file: "gfonts://Roboto"
+    id: font_btn
+    size: 18
+
+spi:
+  - id: lcd_spi
+    clk_pin: 14
+    mosi_pin: 13
+    miso_pin: 12
+  - id: touch_spi
+    clk_pin: 25
+    mosi_pin: 32
+    miso_pin: 39
+
+display:
+  - platform: ili9xxx
+    id: disp
+    model: ST7789V
+    spi_id: lcd_spi
+    cs_pin: 15
+    dc_pin: 2
+    invert_colors: true
+    color_order: RGB
+    color_palette: 8BIT
+    rotation: 90
+    auto_clear_enabled: false
+    update_interval: 5s
+    pages:
+      - id: main_page
+        lambda: |-
+          // Landscape 320x240. Fill black and draw chrome once per visit
+          // so stale glyphs are cleared and the Hist button does not flicker.
+          if (!id(main_chrome_ok)) {
+            it.fill(id(col_bg));
+            it.print(10, 6, id(font_label), id(col_text), "Climate");
+            it.filled_rectangle(8, 32, 148, 130, id(col_card));
+            it.print(16, 38, id(font_status), id(col_muted), "Temp");
+            it.filled_rectangle(164, 32, 148, 130, id(col_card));
+            it.print(172, 38, id(font_status), id(col_muted), "RH");
+            it.print(10, 216, id(font_status), id(col_muted), "Tap screen: Hist");
+            it.filled_rectangle(208, 176, 104, 52, id(col_btn));
+            it.print(260, 202, id(font_btn), id(col_ink), TextAlign::CENTER, "Hist");
+            id(main_chrome_ok) = true;
+          }
+
+          const bool wifi_ok = wifi::global_wifi_component->is_connected();
+          const bool ha_ok = api::global_api_server->is_connected();
+          it.filled_rectangle(160, 6, 152, 20, id(col_bg));
+          it.print(168, 8, id(font_status), wifi_ok ? id(col_ok) : id(col_bad),
+                   wifi_ok ? "WiFi" : "WiFi--");
+          it.print(230, 8, id(font_status), ha_ok ? id(col_ok) : id(col_bad),
+                   ha_ok ? "HA" : "HA--");
+
+          it.filled_rectangle(16, 58, 132, 96, id(col_card));
+          if (isnan(id(temp).state)) {
+            it.print(16, 80, id(font_huge), id(col_bad), "--.-");
+          } else {
+            it.printf(16, 80, id(font_huge), id(col_temp), "%.1f C", id(temp).state);
+          }
+
+          it.filled_rectangle(172, 58, 132, 96, id(col_card));
+          if (isnan(id(humidity).state)) {
+            it.print(172, 80, id(font_huge), id(col_bad), "--");
+          } else {
+            it.printf(172, 80, id(font_huge), id(col_hum), "%.0f%%", id(humidity).state);
+          }
+
+          if (id(have_dot)) {
+            it.filled_circle(id(last_tx), id(last_ty), 5, id(col_bad));
+          }
+
+      - id: history_page
+        lambda: |-
+          if (!id(hist_chrome_ok)) {
+            it.fill(id(col_bg));
+            it.filled_rectangle(212, 200, 100, 32, id(col_btn));
+            it.print(262, 216, id(font_btn), id(col_ink), TextAlign::CENTER, "Back");
+            id(hist_chrome_ok) = true;
+          }
+
+          it.filled_rectangle(8, 4, 200, 20, id(col_bg));
+          it.print(10, 4, id(font_label), id(col_text),
+                   id(show_1h) ? "Hist 1h" : "Hist 24h");
+
+          it.print(10, 24, id(font_status), id(col_temp), "Temp");
+          if (id(show_1h)) {
+            it.graph(8, 38, id(temp_graph_1h));
+          } else {
+            it.graph(8, 38, id(temp_graph_24h));
+          }
+
+          it.print(10, 118, id(font_status), id(col_hum), "RH");
+          if (id(show_1h)) {
+            it.graph(8, 132, id(hum_graph_1h));
+          } else {
+            it.graph(8, 132, id(hum_graph_24h));
+          }
+
+          it.filled_rectangle(8, 200, 100, 32, id(col_btn2));
+          it.print(58, 216, id(font_btn), id(col_ink), TextAlign::CENTER,
+                   id(show_1h) ? "24h" : "1h");
+
+          if (id(have_dot)) {
+            it.filled_circle(id(last_tx), id(last_ty), 5, id(col_bad));
+          }
+
+touchscreen:
+  - platform: xpt2046
+    id: cyd_touch
+    spi_id: touch_spi
+    cs_pin: 33
+    # GPIO36 has no internal pull-up, so the IRQ line often misses taps.
+    # Poll instead of using interrupt_pin.
+    update_interval: 50ms
+    threshold: 400
+    calibration:
+      x_min: 200
+      x_max: 3700
+      y_min: 240
+      y_max: 3800
+    transform:
+      swap_xy: true
+      mirror_x: true
+      mirror_y: false
+    on_touch:
+      then:
+        - lambda: |-
+            ESP_LOGI("touch", "x=%d y=%d x_raw=%d y_raw=%d",
+                     (int) touch.x, (int) touch.y,
+                     (int) touch.x_raw, (int) touch.y_raw);
+            id(last_tx) = touch.x;
+            id(last_ty) = touch.y;
+            id(have_dot) = true;
+
+            uint32_t now = millis();
+            if (now - id(last_touch_ms) < 400) {
+              id(disp).update();
+              return;
+            }
+            id(last_touch_ms) = now;
+
+            const auto *page = id(disp).get_active_page();
+            if (page == id(main_page)) {
+              // Any tap on the main page opens history.
+              ESP_LOGI("touch", "action Hist (any tap)");
+              id(main_chrome_ok) = false;
+              id(hist_chrome_ok) = false;
+              id(disp).show_page(id(history_page));
+            } else if (page == id(history_page)) {
+              // Left half of the bottom bar toggles 1h/24h; any other tap goes Back.
+              if (touch.x <= 160 && touch.y >= 170) {
+                ESP_LOGI("touch", "action Range");
+                id(show_1h) = !id(show_1h);
+                id(hist_chrome_ok) = false;
+              } else {
+                ESP_LOGI("touch", "action Back (any other tap)");
+                id(main_chrome_ok) = false;
+                id(hist_chrome_ok) = false;
+                id(disp).show_page(id(main_page));
+              }
+            }
+            id(disp).update();
+
+graph:
+  - id: temp_graph_24h
+    sensor: temp
+    duration: 24h
+    width: 304
+    height: 74
+    border: true
+    color: col_temp
+    x_grid: 4h
+    y_grid: 5.0
+    min_range: 5
+  - id: temp_graph_1h
+    sensor: temp
+    duration: 1h
+    width: 304
+    height: 74
+    border: true
+    color: col_temp
+    x_grid: 15min
+    y_grid: 2.0
+    min_range: 2
+  - id: hum_graph_24h
+    sensor: humidity
+    duration: 24h
+    width: 304
+    height: 74
+    border: true
+    color: col_hum
+    x_grid: 4h
+    y_grid: 10.0
+    min_range: 10
+  - id: hum_graph_1h
+    sensor: humidity
+    duration: 1h
+    width: 304
+    height: 74
+    border: true
+    color: col_hum
+    x_grid: 15min
+    y_grid: 5.0
+    min_range: 5
